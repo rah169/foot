@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PROJECT STRIKE</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#080d13;color:#eef4f7;font-family:Arial,sans-serif}
+canvas{display:block}#menu{position:fixed;inset:0;z-index:5;display:grid;place-items:center;background:radial-gradient(ellipse at center,#1a2a37dd,#05090ef5)}
+.panel{width:min(440px,92vw);padding:30px;background:#101a24;border:1px solid #304453;border-radius:14px;box-shadow:0 20px 80px #0009}
+.logo{font-size:34px;font-weight:900;letter-spacing:4px;margin:0 0 6px}.sub{color:#8da4b4;margin:0 0 24px;font-size:12px;letter-spacing:2px}
+input,button{width:100%;padding:13px;margin:6px 0;border-radius:7px;border:1px solid #344957;background:#0a121a;color:#fff;font-size:14px}
+button{background:#c6e64a;color:#10170a;border:0;font-weight:900;letter-spacing:1px;cursor:pointer}button:hover{filter:brightness(1.08)}
+.small{font-size:11px;color:#8da4b4;line-height:1.5;margin-top:12px}#hud{position:fixed;inset:0;pointer-events:none;display:none}
+#top{position:absolute;top:18px;left:20px;right:20px;display:flex;justify-content:space-between;font-weight:bold;text-shadow:0 2px 4px #000}
+#cross{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-size:24px;color:#d8f36b;text-shadow:0 0 8px #000}
+#bottom{position:absolute;bottom:22px;left:24px;font-weight:bold;text-shadow:0 2px 4px #000}
+#feed{position:absolute;right:20px;top:65px;text-align:right;font-size:12px;color:#d8e5ec}
+#hint{position:absolute;bottom:22px;right:24px;text-align:right;font-size:11px;color:#b5c4ce}
+#board{position:absolute;top:105px;left:50%;transform:translateX(-50%);background:#081018d9;padding:12px 18px;border:1px solid #425564;min-width:230px;display:none}
+#board h3{margin:0 0 8px;font-size:12px;letter-spacing:2px}#board div{display:flex;justify-content:space-between;font-size:12px;padding:3px 0}
+#notice{position:absolute;top:55%;left:50%;transform:translate(-50%,-50%);font-size:26px;font-weight:900;text-shadow:0 2px 8px #000}
+</style>
+</head>
+<body>
+<div id="menu"><div class="panel">
+<h1 class="logo">PROJECT STRIKE</h1><p class="sub">TACTICAL ARENA // EARLY ACCESS</p>
+<input id="playerName" maxlength="16" placeholder="Operator name" value="Operator">
+<input id="roomCode" maxlength="8" placeholder="Room code (blank = create room)">
+<button id="play">DEPLOY</button>
+<p class="small">WASD move · Mouse aim · Left click fire · Shift sprint · Space jump · Tab scoreboard · Esc release mouse<br><br>Prototype build. Multiplayer rooms use Supabase Realtime. Configure your Supabase project before deploying.</p>
+<p id="status" class="small"></p></div></div>
+<div id="hud"><div id="top"><span>PROJECT STRIKE</span><span id="roomLabel">ROOM —</span></div><div id="cross">+</div><div id="bottom">HP <span id="hp">100</span> &nbsp; | &nbsp; K <span id="kills">0</span> &nbsp; D <span id="deaths">0</span></div><div id="feed"></div><div id="hint">WASD MOVE · SHIFT SPRINT · SPACE JUMP<br>CLICK TO LOCK MOUSE · TAB SCOREBOARD</div><div id="board"><h3>OPERATORS</h3><div id="scores"></div></div><div id="notice"></div></div>
+<script type="module">
+import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js";
+import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm";
+// Supabase Dashboard > Project Settings > API. Use only the publishable/anon key.
+const SUPABASE_URL = "https://YOUR_PROJECT.supabase.co";
+const SUPABASE_ANON_KEY = "YOUR_SUPABASE_ANON_OR_PUBLISHABLE_KEY";
+const configured = !SUPABASE_URL.includes("YOUR_PROJECT") && !SUPABASE_ANON_KEY.includes("YOUR_");
+const $ = id => document.getElementById(id);
+let supabase, uid, room, channel, players = {}, playerName = "Operator";
+let scene,camera,renderer,clock,localMesh,remoteMeshes={},keys={},yaw=0,pitch=0,locked=false;
+let hp=100,kills=0,deaths=0,velY=0,onGround=true,lastShot=0,running=false;
+const raycaster=new THREE.Raycaster();
+const mat=(c,rough=.8)=>new THREE.MeshStandardMaterial({color:c,roughness:rough});
+function status(t){$("status").textContent=t}
+function makeArena(){
+ scene=new THREE.Scene();scene.background=new THREE.Color(0x91a6b3);scene.fog=new THREE.Fog(0x91a6b3,35,100);
+ camera=new THREE.PerspectiveCamera(76,innerWidth/innerHeight,.1,180);
+ renderer=new THREE.WebGLRenderer({antialias:true});renderer.setSize(innerWidth,innerHeight);renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.shadowMap.enabled=true;document.body.appendChild(renderer.domElement);
+ scene.add(new THREE.HemisphereLight(0xdceeff,0x3a4650,2));
+ const sun=new THREE.DirectionalLight(0xffffff,2.1);sun.position.set(-12,24,10);sun.castShadow=true;scene.add(sun);
+ const floor=new THREE.Mesh(new THREE.PlaneGeometry(90,90),mat(0x59666b));floor.rotation.x=-Math.PI/2;floor.receiveShadow=true;scene.add(floor);
+ const grid=new THREE.GridHelper(90,45,0x829097,0x68777d);grid.position.y=.012;scene.add(grid);
+ const wallMat=mat(0x34444d),cover=mat(0x78878a),accent=mat(0xc6e64a);
+ function block(x,y,z,w,h,d,m=cover){const o=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),m);o.position.set(x,y,z);o.castShadow=true;o.receiveShadow=true;scene.add(o);return o}
+ block(0,2,-22,46,4,1,wallMat);block(0,2,22,46,4,1,wallMat);block(-22,2,0,1,4,44,wallMat);block(22,2,0,1,4,44,wallMat);
+ [[-10,1,-10,5,2,2],[0,1,-11,3,2,5],[10,1,-9,5,2,2],[-10,1,0,2,2,6],[0,1,0,6,2,2],[10,1,1,2,2,6],[-10,1,10,5,2,2],[0,1,11,3,2,5],[10,1,10,5,2,2]].forEach(a=>block(...a));
+ for(let i=-1;i<=1;i++)block(i*15,3,0,.5,6,.5,accent);
+ const pad=new THREE.Mesh(new THREE.CircleGeometry(2.4,32),new THREE.MeshBasicMaterial({color:0xc6e64a,transparent:true,opacity:.12}));pad.rotation.x=-Math.PI/2;pad.position.y=.03;scene.add(pad);
+ localMesh=new THREE.Group();const body=new THREE.Mesh(new THREE.CapsuleGeometry(.42,.8,4,8),mat(0xc6e64a));body.position.y=1;localMesh.add(body);localMesh.position.set(0,0,16);scene.add(localMesh);
+ camera.position.set(0,1.65,16);camera.rotation.order="YXZ";clock=new THREE.Clock();
+}
+function makeRemote(id,p){let g=remoteMeshes[id];if(!g){g=new THREE.Group();const body=new THREE.Mesh(new THREE.CapsuleGeometry(.42,.8,4,8),mat(0xd46b54));body.position.y=1;g.add(body);const head=new THREE.Mesh(new THREE.SphereGeometry(.23,12,10),mat(0xe3b99c));head.position.y=1.72;g.add(head);scene.add(g);remoteMeshes[id]=g;}g.position.set(p.x||0,0,p.z||0);g.rotation.y=p.yaw||0;g.visible=p.alive!==false;g.userData.name=p.name||"Operator";}
+function initGame(){
+ makeArena();$("menu").style.display="none";$("hud").style.display="block";$("roomLabel").textContent="ROOM "+room;
+ renderer.domElement.addEventListener("click",()=>renderer.domElement.requestPointerLock());
+ document.addEventListener("pointerlockchange",()=>locked=document.pointerLockElement===renderer.domElement);
+ document.addEventListener("mousemove",e=>{if(!locked)return;yaw-=e.movementX*.0022;pitch-=e.movementY*.0022;pitch=Math.max(-1.35,Math.min(1.35,pitch));});
+ document.addEventListener("keydown",e=>{keys[e.code]=true;if(e.code==="Tab"){e.preventDefault();$("board").style.display="block";}if(e.code==="Space")e.preventDefault();});
+ document.addEventListener("keyup",e=>{keys[e.code]=false;if(e.code==="Tab")$("board").style.display="none";});
+ document.addEventListener("mousedown",e=>{if(e.button===0&&locked)shoot();});
+ addEventListener("resize",()=>{if(!camera)return;camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);});
+ running=true;animate();setInterval(()=>{if(running)sendPosition();},250);
+}
+async function deploy(){
+ if(!configured){status("Supabase config missing. Add your Project URL and publishable/anon key in this file.");return;}
+ try{
+ status("Connecting to Supabase…");supabase=createClient(SUPABASE_URL,SUPABASE_ANON_KEY);
+ const {data:authData,error:authError}=await supabase.auth.signInAnonymously();if(authError)throw authError;uid=authData.user.id;
+ room=($("roomCode").value.trim().toUpperCase().replace(/[^A-Z0-9]/g,""))||Math.random().toString(36).slice(2,7).toUpperCase();
+ playerName=$("playerName").value.trim().slice(0,16)||"Operator";
+ channel=supabase.channel(`room:${room}`,{config:{presence:{key:uid}}});
+ channel.on("presence",{event:"sync"},()=>{
+  const state=channel.presenceState();players={};for(const [key,entries] of Object.entries(state)){const p=entries?.[entries.length-1];if(p)players[key]=p;}
+  for(const [id,p] of Object.entries(players)){if(id!==uid)makeRemote(id,p);}
+  for(const id of Object.keys(remoteMeshes)){if(!players[id]){scene?.remove(remoteMeshes[id]);delete remoteMeshes[id];}}
+  updateBoard();
+ });
+ channel.on("presence",{event:"join"},()=>{}).on("presence",{event:"leave"},()=>{});
+ const {error:subError}=await channel.subscribe(async state=>{if(state==="SUBSCRIBED"){await sendPosition();initGame();status("");}else if(state==="CHANNEL_ERROR"||state==="TIMED_OUT")status("Supabase Realtime connection failed. Check project settings.");});
+ if(subError)throw subError;
+ }catch(e){status("Supabase error: "+(e.message||String(e)));}
+}
+$("play").addEventListener("click",deploy);
+async function sendPosition(){if(!channel||!uid)return;const payload={name:playerName,x:camera?.position.x??0,z:camera?.position.z??16,yaw,hp,kills,deaths,alive:hp>0,updatedAt:Date.now()};try{await channel.track(payload);}catch(e){console.warn("Presence update failed",e);}}
+function shoot(){const now=performance.now();if(now-lastShot<230)return;lastShot=now;camera.updateMatrixWorld();raycaster.setFromCamera(new THREE.Vector2(0,0),camera);raycaster.far=65;
+ const targets=Object.entries(remoteMeshes).filter(([id])=>players[id]?.alive!==false).flatMap(([id,g])=>g.children.map(o=>{o.userData.playerId=id;return o;}));const hit=raycaster.intersectObjects(targets,false)[0];flashCross();if(hit){const p=players[hit.object.userData.playerId];if(p)feed("Target acquired: "+(p.name||"operator"));}}
+function flashCross(){$("cross").style.color="#fff";setTimeout(()=>$("cross").style.color="#d8f36b",70);}
+function feed(t){$("feed").textContent=t;setTimeout(()=>$("feed").textContent="",1800);}
+function updateBoard(){const rows=Object.values(players).sort((a,b)=>(b.kills||0)-(a.kills||0));$("scores").innerHTML=rows.map(p=>`<div><span>${escapeHtml(p.name||"Operator")}</span><b>${p.kills||0} / ${p.deaths||0}</b></div>`).join("");}
+function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
+function animate(){if(!running)return;requestAnimationFrame(animate);const dt=Math.min(clock.getDelta(),.04);
+ if(locked){const forward=new THREE.Vector3(-Math.sin(yaw),0,-Math.cos(yaw)),right=new THREE.Vector3(Math.cos(yaw),0,-Math.sin(yaw)),move=new THREE.Vector3();
+ if(keys.KeyW)move.add(forward);if(keys.KeyS)move.sub(forward);if(keys.KeyD)move.add(right);if(keys.KeyA)move.sub(right);if(move.lengthSq())move.normalize().multiplyScalar((keys.ShiftLeft?10:6)*dt);
+ camera.position.add(move);camera.position.x=THREE.MathUtils.clamp(camera.position.x,-20,20);camera.position.z=THREE.MathUtils.clamp(camera.position.z,-20,20);
+ if(keys.Space&&onGround){velY=7.2;onGround=false;}velY-=19*dt;camera.position.y+=velY*dt;if(camera.position.y<=1.65){camera.position.y=1.65;velY=0;onGround=true;}camera.rotation.set(pitch,yaw,0);localMesh.position.set(camera.position.x,0,camera.position.z);localMesh.rotation.y=yaw;}
+ for(const [id,p] of Object.entries(players)){if(id!==uid&&remoteMeshes[id]){const g=remoteMeshes[id];g.position.x=THREE.MathUtils.lerp(g.position.x,p.x||0,.28);g.position.z=THREE.MathUtils.lerp(g.position.z,p.z||0,.28);}}
+ $("hp").textContent=hp;$("kills").textContent=kills;$("deaths").textContent=deaths;renderer.render(scene,camera);}
+window.addEventListener("beforeunload",()=>{if(channel)channel.untrack();});
+</script></body></html>
